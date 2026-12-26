@@ -1,0 +1,33 @@
+{
+  "node": "node2",
+  "role": "pve",
+  "listen": [
+    "198.51.100.2"
+  ],
+  "nodes": [
+    {
+      "name": "node1",
+      "url": "http://198.51.100.1:9777"
+    },
+    {
+      "name": "node3",
+      "url": "http://198.51.100.3:9777"
+    },
+    {
+      "name": "node2",
+      "url": "http://198.51.100.2:9777"
+    }
+  ],
+  "kuma": {
+    "url": "http://198.51.100.10:3001",
+    "mode": "maintenance",
+    "window_minutes": 45,
+    "resume_delay": 420,
+    "timezone": "UTC",
+    "monitors": [
+      "node2 UI",
+      "node2 ping",
+      "Site B"
+    ]
+  }
+}

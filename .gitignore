@@ -1,0 +1,21 @@
+# secrets and real node settings: only *.example files and config/examples/ are committed
+.env
+.env.*
+!.env.example
+token
+kuma-token
+*.pem
+*.key
+config.json
+components/shutdown-agent/config/*.json
+
+# runtime and build output
+state/
+logs/
+venv/
+.venv/
+__pycache__/
+node_modules/
+dist/
+coverage/
+.DS_Store

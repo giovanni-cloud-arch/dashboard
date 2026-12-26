@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Node shutdown</title>
+<style>
+:root{color-scheme:dark;--bg:#0f1115;--card:#1a1d24;--line:#2a2f3a;--fg:#e6e8ee;--mut:#8b93a5;--ok:#3ecf8e;--bad:#ff5c5c;--warn:#f5a524}
+*{box-sizing:border-box}body{margin:0;padding:16px;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,sans-serif;max-width:640px;margin-inline:auto}
+h1{font-size:1.2rem;margin:0 0 12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px}
+.node{display:flex;gap:12px;align-items:flex-start}.node input{width:24px;height:24px;margin-top:2px;flex:none}
+.node b{font-size:1.05rem}.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;background:var(--mut)}
+.up{background:var(--ok)}.down{background:var(--bad)}.run{background:var(--warn)}
+small,.mut{color:var(--mut)}input[type=password],input[type=text]{width:100%;padding:10px;border-radius:8px;border:1px solid var(--line);background:#0b0d11;color:var(--fg);font-size:16px}
+button{padding:14px;border-radius:10px;border:0;font-size:16px;font-weight:600;width:100%;margin-top:8px;background:#2b3140;color:var(--fg)}
+button.danger{background:var(--bad);color:#190000}button:disabled{opacity:.5}
+label.f{display:flex;gap:8px;align-items:center;margin-top:8px}label.f input{width:20px;height:20px}
+pre{white-space:pre-wrap;word-break:break-word;font:13px/1.45 ui-monospace,monospace;margin:0}
+</style></head><body>
+<h1>Node shutdown</h1>
+<div class="card" id="auth"><input id="tok" type="password" placeholder="Access token" autocomplete="off"><button id="save">Save token</button></div>
+<div id="nodes"></div>
+<label class="f"><input type="checkbox" id="force"> <span>Force — ignore blockers (running backups, NFS clients)</span></label>
+<label class="f"><span>Mute Uptime Kuma for</span>
+<select id="kuma" style="margin-left:auto;padding:8px;border-radius:8px;background:#0b0d11;color:var(--fg);border:1px solid var(--line);font-size:16px">
+<option value="45">45 min</option><option value="120">2 h</option><option value="720">12 h</option><option value="4320">3 days</option><option value="0">don't touch Kuma</option></select></label>
+<button id="preview">Preview plan</button>
+<button id="go" class="danger">Shut down selected</button>
+<div class="card" style="margin-top:12px"><pre id="out" class="mut">Select nodes, then preview.</pre></div>
+<script>
+const $=id=>document.getElementById(id);
+let nodes=[];const st={};
+const tok=()=>localStorage.getItem('gs_token')||'';
+function out(t){$('out').textContent=t;$('out').className=''}
+async function api(n,path,opt={}){
+  const c=new AbortController();const to=setTimeout(()=>c.abort(),opt.timeout||15000);
+  try{const r=await fetch(n.url+path,{method:opt.body?'POST':'GET',signal:c.signal,
+    headers:{Authorization:'Bearer '+tok(),'Content-Type':'application/json'},body:opt.body?JSON.stringify(opt.body):undefined});
+    let j={};try{j=await r.json()}catch(e){}return {code:r.status,body:j}}
+  catch(e){return {code:null,body:{error:String(e)}}}finally{clearTimeout(to)}
+}
+async function loadNodes(){
+  const r=await api({url:location.origin},'/api/v1/nodes');
+  if(r.code===200){nodes=r.body.nodes;localStorage.setItem('gs_nodes',JSON.stringify(nodes))}
+  else nodes=JSON.parse(localStorage.getItem('gs_nodes')||'[]');
+  if(r.code===401)out('Token rejected.');
+  render();refresh();
+}
+function ago(ts){const s=Date.now()/1000-ts;return s<3600?Math.round(s/60)+' min ago':s<172800?Math.round(s/3600)+' h ago':Math.round(s/86400)+' d ago'}
+function render(){
+  const box=$('nodes');box.textContent='';
+  for(const n of nodes){
+    const d=st[n.name]||{};const el=document.createElement('label');el.className='card node';
+    const cb=document.createElement('input');cb.type='checkbox';cb.dataset.name=n.name;cb.disabled=!d.ok;
+    const body=document.createElement('div');
+    const dot=document.createElement('span');dot.className='dot '+(d.ok?(d.state==='running'?'run':'up'):(d.checked?'down':''));
+    const b=document.createElement('b');b.textContent=n.name;
+    const s=document.createElement('div');s.className='mut';
+    if(!d.checked)s.textContent='checking…';
+    else if(!d.ok)s.textContent='unreachable (off, or agent/VPN mesh down)';
+    else{
+      const g=(d.guests||[]).filter(x=>x.status==='running');
+      s.textContent=d.role==='pve'?`${g.filter(x=>x.type==='qemu').length} VMs, ${g.filter(x=>x.type==='lxc').length} CTs running`:'backup server';
+      if(d.state==='running')s.textContent+=' · shutdown in progress';
+      if(d.last)s.textContent+=` · last: ${d.last.result}, ${d.last.duration}s, ${ago(d.last.ended)}`;
+      if(d.kuma)s.textContent+=d.kuma.pending?' · Kuma still muted':' · Kuma: '+d.kuma.monitors.join(', ');
+      if(d.dependents&&d.dependents.length)s.textContent+=` · needs ${d.dependents.join(', ')} off first`;
+    }
+    body.append(dot,b,s);el.append(cb,body);box.append(el);
+  }
+}
+async function refresh(){
+  await Promise.all(nodes.map(async n=>{
+    const r=await api(n,'/api/v1/status');
+    st[n.name]=r.code===200?{...r.body,ok:true,checked:true}:{ok:false,checked:true};
+  }));
+  const sel=new Set([...document.querySelectorAll('#nodes input:checked')].map(x=>x.dataset.name));
+  render();document.querySelectorAll('#nodes input').forEach(x=>{if(sel.has(x.dataset.name))x.checked=true});
+}
+const selected=()=>nodes.filter(n=>{const c=document.querySelector(`#nodes input[data-name="${n.name}"]`);return c&&c.checked})
+  .sort((a,b)=>(st[a.name].dependents||[]).length-(st[b.name].dependents||[]).length);
+$('save').onclick=()=>{localStorage.setItem('gs_token',$('tok').value.trim());$('tok').value='';loadNodes()};
+$('preview').onclick=async()=>{
+  const sel=selected();if(!sel.length)return out('Select at least one node.');
+  let t='';
+  for(const n of sel){
+    const r=await api(n,'/api/v1/plan?cascade=1&force='+($('force').checked?1:0),{timeout:20000});
+    t+=`== ${n.name} ==\n`;
+    if(r.code!==200){t+='error: '+JSON.stringify(r.body)+'\n\n';continue}
+    const p=r.body;
+    for(const tier of p.tiers)t+=`order ${tier.order??'unset'}: ${tier.guests.map(g=>g.name+'('+g.vmid+')').join(', ')}\n`;
+    if(!p.tiers.length)t+=p.role==='pve'?'no running guests\n':'stops PBS services, unmounts NFS\n';
+    for(const w of p.warnings)t+='⚠ '+w+'\n';
+    if(p.kuma)t+=$('kuma').value==='0'?'Kuma: left alone\n':`Kuma: mute ${p.kuma.monitors.join(', ')} (${p.kuma.mode}) for ${$('kuma').value} min, restored after boot\n`;
+    for(const x of p.blockers)t+=`⛔ ${x.message} (${x.override==='cascade'?'will be handled by cascade':'needs force'})\n`;
+    t+=`allowed: ${p.allowed}\n\n`;
+  }
+  out(t);
+};
+$('go').onclick=async()=>{
+  const sel=selected();if(!sel.length)return out('Select at least one node.');
+  const names=sel.map(n=>n.name).join(', ');
+  if((prompt(`Shut down: ${names}\nType SHUTDOWN to confirm`)||'')!=='SHUTDOWN')return out('Cancelled.');
+  $('go').disabled=true;const runs=[];let t='';
+  for(const n of sel){
+    const r=await api(n,'/api/v1/shutdown',{body:{cascade:true,force:$('force').checked,trigger:'ui',requested_by:'phone',reason:'manual',kuma:$('kuma').value!=='0',kuma_minutes:+$('kuma').value||undefined},timeout:30000});
+    if(r.code===202)runs.push({n,id:r.body.run_id});
+    else t+=`${n.name}: ${r.code===409&&r.body.error==='blocked'?'blocked — '+r.body.blockers.map(b=>b.message).join('; '):JSON.stringify(r.body)}\n`;
+  }
+  out(t||'Started…');
+  const gone=new Set();
+  while(runs.some(r=>!gone.has(r.n.name))){
+    await new Promise(r=>setTimeout(r,2500));
+    let s=t;
+    for(const r of runs){
+      if(gone.has(r.n.name)){s+=`${r.n.name}: finished\n`;continue}
+      const x=await api(r.n,'/api/v1/runs/'+r.id);
+      if(x.code===null){s+=`${r.n.name}: powered off / unreachable\n`;gone.add(r.n.name);continue}
+      const run=x.body;
+      s+=`${r.n.name}: ${run.result||run.phase}`+(run.guests?.length?` (${run.guests.length} guests stopped)`:'')+'\n';
+      for(const g of run.guests||[])s+=`   ${g.type} ${g.vmid} ${g.name}: ${g.result} ${g.seconds}s\n`;
+      if(run.result==='aborted'){const e=(run.events||[]).filter(e=>e.event==='aborted'||e.event==='error').pop();if(e)s+='   '+e.reason+'\n';gone.add(r.n.name)}
+    }
+    out(s);
+  }
+  $('go').disabled=false;refresh();
+};
+if(!tok())$('tok').focus();loadNodes();setInterval(()=>{if(!document.hidden)refresh()},15000);
+</script></body></html>
